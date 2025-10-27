@@ -8,3 +8,4 @@ pyproj>=3.6
 requests>=2.32
 xarray>=2023.12
 netCDF4>=1.6.5
+cftime>=1.6.0
