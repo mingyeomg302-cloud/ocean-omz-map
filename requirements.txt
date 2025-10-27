@@ -1,9 +1,10 @@
-# requirements.txt
-streamlit==1.38.0
-pandas==2.2.2
-numpy==1.26.4
-plotly==5.23.0
-geopandas==1.0.1
-shapely==2.0.5
-pyproj==3.6.1
-requests==2.32.3
+streamlit>=1.38
+plotly>=5.22
+numpy>=1.26
+pandas>=2.2
+geopandas>=1.0
+shapely>=2.0
+pyproj>=3.6
+requests>=2.32
+xarray>=2023.12
+netCDF4>=1.6.5

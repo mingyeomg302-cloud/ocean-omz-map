@@ -3,6 +3,7 @@ import os
 import io
 import zipfile
 from datetime import date
+import subprocess, sys
 
 import numpy as np
 import pandas as pd
@@ -12,8 +13,23 @@ import plotly.graph_objects as go
 import streamlit as st
 import requests
 
-# 새로 추가
-import xarray as xr
+# -----------------------
+# xarray & netCDF4 자동 설치 (최초 실행 시 1회)
+# 설치 후 즉시 중단(st.stop) → 다음 실행에서 import 성공
+# -----------------------
+try:
+    import xarray as xr
+except ModuleNotFoundError:
+    st.warning("🔧 xarray 또는 netCDF4가 없습니다. 설치 중입니다…")
+    try:
+        subprocess.run(
+            [sys.executable, "-m", "pip", "install", "-q", "xarray>=2023.12", "netCDF4>=1.6.5"],
+            check=True,
+        )
+        st.success("✅ 설치 완료! 앱을 다시 시작합니다.")
+    except Exception as e:
+        st.error(f"자동 설치 실패: {e}\n터미널에서 직접 실행: pip install xarray netCDF4")
+    st.stop()
 
 st.set_page_config(page_title="OMZ 두께(실제 데이터) – 최소 버전", layout="wide")
 
@@ -34,10 +50,8 @@ try_set_font()
 
 st.title("🌊 OMZ(산소 최소층) 두께 시각화 – 실제 데이터 (WOA23)")
 st.caption(
-    "NOAA World Ocean Atlas 2023 연평균(1965–2022) 용존산소를 이용해 OMZ 두께를 계산합니다."
-    " (데이터: 1° 격자, 표준수심)  "
-    "출처: WOA23 산소 자료 안내 페이지와 다운로드 링크. "
-    "네트워크 상태에 따라 첫 로딩에 수 분이 걸릴 수 있습니다."
+    "NOAA World Ocean Atlas 2023 연평균(1965–2022) 용존산소를 이용해 OMZ 두께를 계산합니다. "
+    "(데이터: 1° 격자, 표준수심)  네트워크 상태에 따라 첫 로딩에 시간이 걸릴 수 있습니다."
 )
 
 # -----------------------
@@ -73,7 +87,6 @@ def ensure_land_data() -> bool:
     os.makedirs(NE_DIR, exist_ok=True)
     if os.path.exists(NE_SHP):
         return True
-    # 다운로드 시도
     for url in NE_URLS:
         try:
             r = requests.get(url, timeout=60)
@@ -91,7 +104,6 @@ def load_land_gdf():
     if not ok:
         return None
     gdf = gpd.read_file(NE_SHP).to_crs("EPSG:4326")
-    # 남극 제외(해안선이 바다를 과도하게 덮는 문제 방지)
     if "name" in gdf.columns:
         gdf = gdf[gdf["name"] != "Antarctica"].reset_index(drop=True)
     return gdf[["geometry"]]
@@ -121,61 +133,50 @@ def build_ocean_grid(step_deg=2.0, lat_min=-70, lat_max=70):
     return ocean_pts[["lat", "lon", "geometry"]].reset_index(drop=True), True
 
 ocean_points, ocean_mask_ok = build_ocean_grid(step_deg=2.0, lat_min=-70, lat_max=70)
-
 if not ocean_mask_ok:
     st.warning("⚠️ Natural Earth ‘land’ 데이터를 내려받지 못해 **해양 필터를 해제**하고 전체 격자를 표시합니다.")
 
 # -----------------------
 # 실제 데이터 불러오기 (WOA23 산소, 연평균, 1°)
 # -----------------------
-# 공식 안내/접근 페이지:
-# - 데이터 접근(산소, 1°): https://www.ncei.noaa.gov/access/world-ocean-atlas-2023/bin/woa23oxnu.pl?parameterOption=o
-# - WOA23 제품 개요: https://www.ncei.noaa.gov/products/world-ocean-atlas
-# (위 문서에 연/계절/월별, 격자(1°, 0.25°), 변수(o_an 등)와 파일 구조가 정리되어 있습니다.)
-
 WOA23_NETCDF_URL = (
     "https://www.ncei.noaa.gov/data/oceans/woa/WOA23/DATA/oxygen/netcdf/all/1.00/"
     "woa23_all_o_annual_1.00.nc"
 )
 
 @st.cache_data(show_spinner=True)
-def load_woa23_o2_all_annual() -> xr.Dataset:
+def load_woa23_o2_all_annual() -> tuple[xr.Dataset, str]:
     """
     연평균(1965–2022) 1° 격자 산소 NetCDF 로드.
-    가급적 NetCDF 단일 파일을 사용(속도/일관성). 실패 시 예외를 올림.
     """
-    # stream=True 로 내려받아 파일 캐싱
     cache_path = "./data/woa23_all_o_annual_1.00.nc"
     os.makedirs("./data", exist_ok=True)
     if not os.path.exists(cache_path):
-        r = requests.get(WOA23_NETCDF_URL, timeout=120)
+        st.info("WOA23 NetCDF 다운로드 중… (최초 1회)")
+        r = requests.get(WOA23_NETCDF_URL, timeout=180)
         r.raise_for_status()
         with open(cache_path, "wb") as f:
             f.write(r.content)
 
     ds = xr.open_dataset(cache_path)
-    # 변수명 방어적 선택 (WOA 버전에 따라 대소문자/접미어 차이)
+
+    # 변수명 후보
     var_candidates = ["o_an", "O_an", "oxygen", "OXYGEN", "o_mn", "O_mn"]
-    ovar = None
-    for v in var_candidates:
-        if v in ds.data_vars:
-            ovar = v
-            break
+    ovar = next((v for v in var_candidates if v in ds.data_vars), None)
     if ovar is None:
         raise RuntimeError(f"용존산소 변수명을 찾지 못했습니다. 후보: {var_candidates}")
 
     # 좌표명 표준화
-    # depth, lat, lon 이름이 다르면 맞춰줌
     rename_map = {}
-    for cand, std in [("latitude", "lat"), ("Latitude", "lat"), ("y", "lat"),
-                      ("longitude", "lon"), ("Longitude", "lon"), ("x", "lon"),
-                      ("depth", "depth"), ("Depth", "depth"), ("z", "depth")]:
-        if cand in ds.coords and std not in ds.coords:
-            rename_map[cand] = std
+    if "latitude" in ds.coords and "lat" not in ds.coords:
+        rename_map["latitude"] = "lat"
+    if "longitude" in ds.coords and "lon" not in ds.coords:
+        rename_map["longitude"] = "lon"
+    if "Depth" in ds.coords and "depth" not in ds.coords:
+        rename_map["Depth"] = "depth"
     if rename_map:
         ds = ds.rename(rename_map)
 
-    # 일부 배포본은 coords 가 dims 로만 존재할 수 있음
     for c in ["lat", "lon", "depth"]:
         if c not in ds.coords and c in ds.dims:
             ds = ds.assign_coords({c: np.arange(ds.dims[c])})
@@ -185,7 +186,6 @@ def load_woa23_o2_all_annual() -> xr.Dataset:
 @st.cache_data(show_spinner=True)
 def compute_omz_thickness_from_ds(o2_threshold_umolkg: float) -> pd.DataFrame:
     ds, ovar = load_woa23_o2_all_annual()
-    # DataArray: depth x lat x lon (혹은 변형)
     da = ds[ovar]
 
     # 차원 정렬
@@ -195,45 +195,29 @@ def compute_omz_thickness_from_ds(o2_threshold_umolkg: float) -> pd.DataFrame:
     da = da.transpose("depth", "lat", "lon")
 
     depths = ds["depth"].values.astype(float)  # m
-    # 마스크: 산소 < 임계값
-    arr = da.values
+    arr = da.values  # depth x lat x lon
+
+    # 임곗값 미만 마스크
     mask = (arr < o2_threshold_umolkg) & np.isfinite(arr)
+    any_true = mask.any(axis=0)                         # (lat, lon)
+    first_idx = np.argmax(mask, axis=0)                 # 첫 True
+    last_idx = mask.shape[0] - 1 - np.argmax(mask[::-1, :, :], axis=0)  # 끝 True
 
-    # 격자별( lat, lon )로 True 가 존재하는지
-    any_true = mask.any(axis=0)  # shape: (lat, lon)
-
-    # 첫 True index, 끝 True index (없는 경우 0/끝을 돌려줄 수 있으므로 후처리)
-    # 첫 True
-    first_idx = np.argmax(mask, axis=0)  # (lat, lon)
-    # 끝 True: 뒤집어서 첫 True
-    last_idx = mask.shape[0] - 1 - np.argmax(mask[::-1, :, :], axis=0)
-
-    # 없는 곳은 두께 0
+    # 두께 계산
     thickness = np.zeros_like(any_true, dtype=float)
-    valid = any_true
-
-    # 깊이값으로 변환
-    if valid.any():
-        top = depths[first_idx[valid]]
-        bottom = depths[last_idx[valid]]
-        # 음수/비정상 방지
-        thickness_vals = np.clip(bottom - top, a_min=0, a_max=None)
-        thickness[valid] = thickness_vals
+    if any_true.any():
+        top = depths[first_idx[any_true]]
+        bottom = depths[last_idx[any_true]]
+        thickness[any_true] = np.clip(bottom - top, a_min=0, a_max=None)
 
     # DataFrame 생성
     lats = ds["lat"].values
     lons = ds["lon"].values
     lon_grid, lat_grid = np.meshgrid(lons, lats)
     df = pd.DataFrame(
-        {
-            "lat": lat_grid.ravel(),
-            "lon": lon_grid.ravel(),
-            "omz_thickness_m": thickness.ravel(),
-        }
-    )
+        {"lat": lat_grid.ravel(), "lon": lon_grid.ravel(), "omz_thickness_m": thickness.ravel()}
+    ).replace([np.inf, -np.inf], np.nan).dropna(subset=["omz_thickness_m"])
 
-    # 결측/비해양 제거(기본적으로 결측이 육지인 경우가 많지만, 우리가 가진 해양 마스크와 교차)
-    df = df.replace([np.inf, -np.inf], np.nan).dropna(subset=["omz_thickness_m"])
     return df
 
 # -----------------------
@@ -255,10 +239,7 @@ def make_map(df: pd.DataFrame):
                 cmax=float(df["omz_thickness_m"].max()),
                 colorbar=dict(title="OMZ 두께 (m)"),
             ),
-            hovertemplate=(
-                "위도: %{lat:.1f}°<br>경도: %{lon:.1f}°<br>"
-                "OMZ 두께: %{marker.color:.0f} m<extra></extra>"
-            ),
+            hovertemplate="위도 %{lat:.1f}°<br>경도 %{lon:.1f}°<br>OMZ 두께 %{marker.color:.0f} m<extra></extra>",
             name="OMZ 두께(WOA23)",
         )
     )
@@ -282,15 +263,12 @@ def make_map(df: pd.DataFrame):
 with st.spinner("WOA23 산소 자료 다운로드/계산 중…"):
     try:
         df_o2 = compute_omz_thickness_from_ds(o2_threshold)
-        # (옵션) 표출 격자 해상도 맞춤: 2° 간격 포인트에 최근접 매칭
-        # 빠른 근사 매칭
+
+        # 표출 격자(2°)에 최근접 스냅 (WOA는 1° 격자)
         df_show = ocean_points.copy()
-        # 최근접 격자 좌표(1° 그리드)로 스냅
         df_show["lat_snap"] = df_show["lat"].round(0).clip(-89, 89)
-        # 경도 스냅: -180~179
         df_show["lon_snap"] = ((df_show["lon"] + 180).round(0) - 180).clip(-180, 179)
 
-        # 조인
         df_merged = pd.merge(
             df_show,
             df_o2.rename(columns={"lat": "lat_snap", "lon": "lon_snap"}),
@@ -298,21 +276,15 @@ with st.spinner("WOA23 산소 자료 다운로드/계산 중…"):
             how="left",
         )
 
-        # 지도
         st.subheader("세계 지도에서 본 OMZ 두께 (WOA23 연평균, 1°)")
         st.plotly_chart(
             make_map(df_merged.dropna(subset=["omz_thickness_m"])),
             use_container_width=True,
         )
 
-        # -----------------------
-        # 데이터 다운로드
-        # -----------------------
+        # CSV 다운로드
         st.subheader("데이터 내보내기")
-        st.caption(
-            "현재 표는 WOA23 실제 연평균 산소로 계산한 OMZ 두께입니다. "
-            "열: lat, lon, omz_thickness_m"
-        )
+        st.caption("열: lat, lon, omz_thickness_m (WOA23 연평균 산소 기반 OMZ 두께)")
         st.download_button(
             label="CSV 다운로드 (OMZ 두께, WOA23)",
             data=df_o2.to_csv(index=False).encode("utf-8"),
@@ -321,10 +293,8 @@ with st.spinner("WOA23 산소 자료 다운로드/계산 중…"):
         )
 
     except Exception as e:
-        st.error(
-            "WOA23 데이터를 불러오거나 해석하는 과정에서 오류가 발생했습니다. "
-            f"자세한 내용: {e}"
-        )
+        st.error("WOA23 데이터를 불러오거나 해석하는 과정에서 오류가 발생했습니다.\n\n"
+                 f"자세한 내용: {e}")
         st.stop()
 
 # -----------------------
@@ -333,14 +303,7 @@ with st.spinner("WOA23 산소 자료 다운로드/계산 중…"):
 with st.expander("ℹ️ 참고 및 다음 단계"):
     st.markdown(
         """
-- **데이터 출처(공식)**  
-  - WOA23 제품 페이지(개요/문서): NOAA NCEI World Ocean Atlas 2023 소개 및 문서.  
-  - 산소(1° 격자) 연/계절/월 자료 선택 및 다운로드: WOA23 Data → Dissolved Oxygen.
-- **OMZ 정의**: 용존산소가 임곗값(기본 20 µmol/kg) 미만인 수심 범위를 찾아 **최상단–최하단 깊이 차이**를 두께로 사용했습니다.  
-  (더 정교하게는 임계 교차깊이 보간, 불연속 다중층 처리 등이 가능)
-- **고급화 아이디어**
-  1) 임곗값 슬라이더(10–60)와 수심 범위 제한(예: 100–1500 m)  
-  2) 계절/월별 선택(동일 NetCDF 또는 월별 파일 사용)  
-  3) BGC-Argo/GOBAI-O₂ 등 시계열 제품 접목(추세/변동성)
+- **OMZ 정의**: 용존산소가 설정 임곗값(기본 20 µmol/kg) 미만인 수심 구간의 최상단–최하단 깊이 차이를 두께(m)로 정의.
+- **확장 아이디어**: 계절/월 선택, 특정 수심 영역 제한(예: 100–1500 m), BGC-Argo 시계열 결합, 임곗값 범위 스윕 등.
         """
     )
