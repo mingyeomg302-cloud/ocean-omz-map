@@ -30,7 +30,7 @@ except ModuleNotFoundError:
         st.error(f"자동 설치 실패: {e}\n터미널에서 직접 실행: pip install xarray netCDF4 cftime")
     st.stop()
 
-st.set_page_config(page_title="OMZ 두께(실제 데이터) – 최소 버전", layout="wide")
+st.set_page_config(page_title="OMZ 두께(실제 데이터) – 20706 김민겸", layout="wide")
 
 # -----------------------
 # 선택 폰트 (없으면 생략)
@@ -47,7 +47,10 @@ def try_set_font():
 
 try_set_font()
 
-st.title("🌊 OMZ(산소 최소층) 두께 시각화 – 실제 데이터 (WOA23)")
+# -----------------------
+# 제목
+# -----------------------
+st.title("🌊 OMZ(산소 최소층) 두께 시각화 – 실제 데이터 (WOA23) | 20706 김민겸")
 st.caption(
     "NOAA World Ocean Atlas 2023 연평균(1965–2022) 용존산소로 OMZ 두께를 계산합니다. "
     "(1° 격자, 표준수심)  네트워크 상태에 따라 최초 로딩에 시간이 걸릴 수 있습니다."
